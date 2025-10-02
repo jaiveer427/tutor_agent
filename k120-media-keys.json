@@ -1,0 +1,40 @@
+{
+  "title": "Logitech K120 Media Keys",
+  "rules": [
+    {
+      "description": "Map F7–F12 to Mac media keys",
+      "manipulators": [
+        {
+          "from": { "key_code": "f7" },
+          "to": [ { "key_code": "volume_decrement" } ],
+          "type": "basic"
+        },
+        {
+          "from": { "key_code": "f8" },
+          "to": [ { "key_code": "volume_increment" } ],
+          "type": "basic"
+        },
+        {
+          "from": { "key_code": "f9" },
+          "to": [ { "key_code": "play_or_pause" } ],
+          "type": "basic"
+        },
+        {
+          "from": { "key_code": "f10" },
+          "to": [ { "key_code": "mute" } ],
+          "type": "basic"
+        },
+        {
+          "from": { "key_code": "f11" },
+          "to": [ { "key_code": "rewind" } ],
+          "type": "basic"
+        },
+        {
+          "from": { "key_code": "f12" },
+          "to": [ { "key_code": "fastforward" } ],
+          "type": "basic"
+        }
+      ]
+    }
+  ]
+}

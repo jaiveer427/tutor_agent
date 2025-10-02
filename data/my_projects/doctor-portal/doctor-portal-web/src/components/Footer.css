@@ -1,0 +1,21 @@
+.footer {
+    display: flex;
+    background-color: #f1f1f1;
+    color: #4eac57;
+    text-align: center;
+    padding: 4px;
+    margin-top: 20px;
+    justify-content: space-between;
+    position:fixed;
+    bottom: 0%;
+    width: 100%;
+}
+
+.footer span {
+    font-weight: bold;
+    margin-bottom: 5px;
+}
+
+.footer p {
+    margin-top: 5px;
+}

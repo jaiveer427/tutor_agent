@@ -1,0 +1,12 @@
+tqdm
+torch
+langchain
+langchain-huggingface
+langchain-ollama
+langchain-openai
+sentence-transformers
+faiss-cpu
+pymupdf
+numpy
+aiohttp
+openai
