@@ -1,262 +1,179 @@
 #!/usr/bin/env python3
 """
-ingest.py — Hybrid CPU+GPU streaming ingestion pipeline
+ingest.py — Build:
+ - book-level FAISS index (one vector per book)
+ - chunk-level FAISS index (many vectors per book)
+Using TF-IDF -> TruncatedSVD (stable on macOS M)
 """
-
-import os
-import json
-import time
-from concurrent.futures import ProcessPoolExecutor, as_completed
-from threading import Thread
-from queue import Queue, Empty
+import os, json, time, re
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import List, Dict, Any
-
 from tqdm import tqdm
-import torch
+import numpy as np
+import faiss
+import joblib
 
-# LangChain / embedding / vectorstore imports
-from langchain_community.document_loaders import TextLoader
-try:
-    from langchain_community.document_loaders import PyPDFLoader
-except Exception:
-    PyPDFLoader = None
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.decomposition import TruncatedSVD
 
 from langchain.text_splitter import RecursiveCharacterTextSplitter
-from langchain_huggingface import HuggingFaceEmbeddings
-from langchain_community.vectorstores import FAISS
-from langchain.docstore.document import Document   # ✅ FIX HERE
+from config import (
+    BOOKS_DIR, DB_DIR, CHUNK_META, BOOK_META,
+    VECTORIZER_PATH, SVD_PATH,
+    TFIDF_MAX_FEATURES, SVD_DIM,
+    CHUNK_SIZE, CHUNK_OVERLAP, BOOK_SNIPPET_CHARS,BOOK_INDEX_NAME,CHUNK_INDEX_NAME
+)
 
-# Optional faster PDF extraction
+# Optional fast PDF extraction
 try:
-    import fitz  # pymupdf
+    import fitz
     HAS_PYMUPDF = True
 except Exception:
     HAS_PYMUPDF = False
 
-# ---------------------------
-# ===== CONFIGURATION =======
-# ---------------------------
-PROJECT_DIR = "data/my_projects"
-FAISS_DB_DIR = "data/faiss_db"
-INDEX_FILE = "data/file_index.json"
+def slugify(name: str) -> str:
+    s = os.path.basename(name)
+    s = re.sub(r"\s+", "-", s)
+    s = re.sub(r"[^\w\-.]", "", s)
+    return s.lower()
 
-MAX_PARALLEL_PARSERS = max(2, os.cpu_count() - 1)
-EMBED_QUEUE_MAXSIZE = 20000
-GPU_BATCH = 128        # ✅ reduced from 512 for Apple MPS stability
-CPU_BATCH = 32
-GPU_WORKER_SHARE = 0.7
-CHUNK_SIZE = 1000
-CHUNK_OVERLAP = 100
+def list_books() -> List[str]:
+    out = []
+    for root, _, files in os.walk(BOOKS_DIR):
+        for fn in files:
+            if fn.lower().endswith((".pdf", ".txt", ".md")):
+                out.append(os.path.join(root, fn))
+    return sorted(out)
 
-USE_FAISS = True
-REBUILD_THRESHOLD = 0.2
-EMBEDDING_MODEL = "intfloat/e5-small-v2"
-
-# ---------------------------
-# ===== Helper utilities ====
-# ---------------------------
-def load_index() -> Dict[str, float]:
-    if os.path.exists(INDEX_FILE):
-        with open(INDEX_FILE, "r") as f:
-            return json.load(f)
-    return {}
-
-def save_index(idx: Dict[str, float]) -> None:
-    os.makedirs(os.path.dirname(INDEX_FILE), exist_ok=True)
-    with open(INDEX_FILE, "w") as f:
-        json.dump(idx, f, indent=2)
-
-def list_project_files() -> List[str]:
-    files = []
-    for root, _, filenames in os.walk(PROJECT_DIR):
-        for fn in filenames:
-            if fn.lower().endswith((".txt", ".md", ".py", ".js", ".java", ".ts", ".pdf")):
-                files.append(os.path.join(root, fn))
-    return files
-
-# ---------------------------
-# ===== Fast PDF extraction ==
-# ---------------------------
-def pdf_to_text_fast(path: str) -> str:
+def pdf_to_text(path: str) -> str:
     if not HAS_PYMUPDF:
-        if PyPDFLoader:
-            loader = PyPDFLoader(path)
-            docs = loader.load()
-            return "\n".join(d.page_content for d in docs)
-        else:
-            return ""
+        return ""
     try:
         doc = fitz.open(path)
-        parts = []
-        for page in doc:
-            text = page.get_text("text")
-            if text:
-                parts.append(text)
-        return "\n\n".join(parts)
+        pages = [p.get_text("text") for p in doc]
+        return "\n\n".join(pages)
     except Exception as e:
-        print(f"⚠️ pdf_to_text_fast failed for {path}: {e}")
+        print(f"⚠️ pdf_to_text failed: {e}")
         return ""
 
-# ---------------------------
-# ===== File parsing worker ==
-# ---------------------------
-def parse_file_worker(path: str) -> Dict[str, Any]:
+def read_file(path: str) -> str:
+    if path.lower().endswith(".pdf"):
+        return pdf_to_text(path)
     try:
-        if path.lower().endswith(".pdf"):
-            text = pdf_to_text_fast(path)
-        else:
-            with open(path, "r", encoding="utf-8", errors="ignore") as f:
-                text = f.read()
-        return {"source": path, "text": text}
+        with open(path, "r", encoding="utf-8", errors="ignore") as f:
+            return f.read()
     except Exception:
-        return {"source": path, "text": ""}
+        return ""
 
-# ---------------------------
-# ===== Chunk producer ======
-# ---------------------------
-def chunk_documents(parsed_docs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    docs_for_split = []
-    for d in parsed_docs:
-        text = d.get("text", "")
-        if not text or not text.strip():
-            continue
-        docs_for_split.append(
-            Document(page_content=text, metadata={"source": d.get("source")})
-        )
-
-    if not docs_for_split:
-        return []
-
-    splitter = RecursiveCharacterTextSplitter(
-        chunk_size=CHUNK_SIZE,
-        chunk_overlap=CHUNK_OVERLAP,
-        separators=["\n\n", "\n#", ".", "!", "?"],
-    )
-    chunks = splitter.split_documents(docs_for_split)
-
+def chunk_book_text(text: str, source: str) -> List[Dict[str,Any]]:
+    splitter = RecursiveCharacterTextSplitter(chunk_size=CHUNK_SIZE, chunk_overlap=CHUNK_OVERLAP,
+                                              separators=["\n\n", "\n#", ".", "!", "?"])
+    docs = splitter.create_documents([text], metadatas=[{"source": source}])
     out = []
-    for c in chunks:
-        if c.page_content.strip():
-            out.append({"page_content": c.page_content, "metadata": c.metadata})
+    for d in docs:
+        if d.page_content and d.page_content.strip():
+            out.append({"page_content": d.page_content, "metadata": d.metadata})
     return out
 
-# ---------------------------
-# ===== Embedding workers ====
-# ---------------------------
-def embedding_worker(name, device, model_name, batch_size,
-                     in_queue, out_list, stop_token, progress_bar):
-    emb = HuggingFaceEmbeddings(model_name=model_name,
-                                model_kwargs={"device": device},
-                                encode_kwargs={"batch_size": batch_size, "normalize_embeddings": True})
-    buffer_texts = []
-    buffer_metas = []
-    try:
-        while True:
-            try:
-                item = in_queue.get(timeout=1)
-            except Empty:
-                continue
-
-            if item is stop_token:
-                if buffer_texts:
-                    embs = emb.embed_documents(buffer_texts)
-                    for e, t, m in zip(embs, buffer_texts, buffer_metas):
-                        out_list.append((e, t, m))
-                    progress_bar.update(len(buffer_texts))
-                in_queue.put(stop_token)
-                break
-
-            buffer_texts.append(item["page_content"])
-            buffer_metas.append(item["metadata"])
-
-            # ✅ flush smaller minibatches to avoid OOM
-            if len(buffer_texts) >= max(32, batch_size // 4):
-                embs = emb.embed_documents(buffer_texts)
-                for e, t, m in zip(embs, buffer_texts, buffer_metas):
-                    out_list.append((e, t, m))
-                progress_bar.update(len(buffer_texts))
-                buffer_texts = []
-                buffer_metas = []
-    except Exception as ex:
-        print(f"⚠️ Embedding worker {name} crashed: {ex}")
-        print("👉 Falling back to CPU embedding for stability.")
-        # ✅ fallback to CPU if GPU/MPS fails
-        if device != "cpu":
-            embedding_worker(name, "cpu", model_name, batch_size,
-                             in_queue, out_list, stop_token, progress_bar)
-    finally:
-        progress_bar.close()
-
-# ---------------------------
-# ===== Main ingestion ======
-# ---------------------------
-def ingest_hybrid():
-    start_total = time.time()
-
-    all_files = list_project_files()
-    if not all_files:
-        print("⚠️ No files found under", PROJECT_DIR)
+def ingest():
+    start = time.time()
+    books = list_books()
+    if not books:
+        print("⚠️ No books found in", BOOKS_DIR)
         return
 
-    prev_index = load_index()
-    new_index = {}
-    to_process = []
-    for p in all_files:
-        m = os.path.getmtime(p)
-        new_index[p] = m
-        if p not in prev_index or prev_index[p] < m:
-            to_process.append(p)
+    print(f"🔍 Found {len(books)} books. Parsing...")
+    # 1) parse books in parallel (extract raw text)
+    parsed = []
+    with ThreadPoolExecutor(max_workers= min(8, len(books))) as pool:
+        futures = {pool.submit(read_file, b): b for b in books}
+        for fut in tqdm(as_completed(futures), total=len(futures), desc="Parsing books"):
+            path = futures[fut]
+            text = fut.result()
+            if text and text.strip():
+                parsed.append({"path": path, "text": text})
 
-    if not to_process:
-        print("✅ No changes detected. Ingestion skipped.")
-        return
+    # 2) create book-level docs (snippet)
+    book_texts = []
+    book_metas = []
+    for p in parsed:
+        book_name = slugify(p["path"])
+        snippet = p["text"][:BOOK_SNIPPET_CHARS]
+        book_texts.append(snippet)
+        book_metas.append({"book": book_name, "source": p["path"]})
 
-    print(f"🔍 Found {len(to_process)} new/updated files (out of {len(all_files)})")
-
-    parsed_results = []
-    with ProcessPoolExecutor(max_workers=MAX_PARALLEL_PARSERS) as pool:
-        futures = {pool.submit(parse_file_worker, path): path for path in to_process}
-        for fut in tqdm(as_completed(futures), total=len(futures), desc="📂 Parsing files"):
-            res = fut.result()
-            if res and res.get("text"):
-                parsed_results.append(res)
-
-    if not parsed_results:
-        print("⚠️ No parsable content found.")
-        save_index(new_index)
-        return
-
-    chunks = chunk_documents(parsed_results)
+    # 3) create chunk-level docs
+    print("✂️ Chunking books into passages...")
+    chunks = []
+    for p in parsed:
+        book_name = slugify(p["path"])
+        cs = chunk_book_text(p["text"], p["path"])
+        # add book metadata
+        for c in cs:
+            c["metadata"]["book"] = book_name
+            chunks.append(c)
     if not chunks:
-        print("⚠️ No chunks produced.")
-        save_index(new_index)
+        print("⚠️ No chunks produced")
         return
+    texts = [c["page_content"] for c in chunks]
+    metas = [c["metadata"] for c in chunks]
+    print(f"Produced {len(texts)} chunks")
 
-    total_chunks = len(chunks)
-    print(f"✂️ Produced {total_chunks} chunks")
+    # 4) Fit TF-IDF on chunk texts (use chunks for better vocab)
+    print("🧮 Fitting TF-IDF vectorizer...")
+    tfidf = TfidfVectorizer(max_features=TFIDF_MAX_FEATURES, ngram_range=(1,2), stop_words="english")
+    X_tfidf = tfidf.fit_transform(tqdm(texts, desc="TF-IDF"))
 
-    # ✅ Detect GPU safely
-    device_gpu = None
-    if torch.cuda.is_available():
-        device_gpu = "cuda"
-    elif getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
-        try:
-            torch.zeros(1, device="mps")  # test allocation
-            device_gpu = "mps"
-            print("✅ Using Apple MPS backend (Metal)")
-        except Exception:
-            print("⚠️ MPS not reliable, using CPU")
-            device_gpu = "cpu"
-    else:
-        device_gpu = "cpu"
+    joblib.dump(tfidf, VECTORIZER_PATH)
+    print("✅ Saved vectorizer:", VECTORIZER_PATH)
 
-    # (embedding + FAISS logic continues unchanged...)
+    # 5) TruncatedSVD to dense vectors
+    print(f"📉 Fitting SVD -> {SVD_DIM} dims")
+    svd = TruncatedSVD(n_components=SVD_DIM, random_state=42)
+    X_dense = svd.fit_transform(X_tfidf)
+    joblib.dump(svd, SVD_PATH)
+    print("✅ Saved SVD:", SVD_PATH)
 
-    save_index(new_index)
-    print(f"✅ Ingestion finished in {time.time()-start_total:.1f}s")
+    # 6) Normalize
+    norms = np.linalg.norm(X_dense, axis=1, keepdims=True)
+    X_norm = X_dense / np.maximum(norms, 1e-12)
+    X_norm = X_norm.astype("float32")
 
-# ---------------------------
-# Entrypoint
-# ---------------------------
+    # 7) Build chunk FAISS index
+    dim = X_norm.shape[1]
+    print(f"💾 Building chunk FAISS index (dim={dim})")
+    chunk_index = faiss.IndexFlatIP(dim)
+    chunk_index.add(X_norm)
+    chunk_idx_path = os.path.join(DB_DIR, CHUNK_INDEX_NAME)
+    faiss.write_index(chunk_index, chunk_idx_path)
+    print("✅ Saved chunk index:", chunk_idx_path)
+
+    # 8) Save chunk metadata
+    with open(CHUNK_META, "w", encoding="utf-8") as f:
+        for md, txt in zip(metas, texts):
+            f.write(json.dumps({"metadata": md, "text": txt}, ensure_ascii=False) + "\n")
+    print("✅ Saved chunk metadata:", CHUNK_META)
+
+    # 9) Book-level vectors: transform book_texts using the same tfidf+svd pipeline
+    print("📚 Building book-level index")
+    Xb_tfidf = tfidf.transform(tqdm(book_texts, desc="Book TF-IDF"))
+    Xb_dense = svd.transform(Xb_tfidf)
+    Xb_norm = Xb_dense / (np.linalg.norm(Xb_dense, axis=1, keepdims=True) + 1e-12)
+    Xb_norm = Xb_norm.astype("float32")
+    book_index = faiss.IndexFlatIP(Xb_norm.shape[1])
+    book_index.add(Xb_norm)
+    book_idx_path = os.path.join(DB_DIR, BOOK_INDEX_NAME)
+    faiss.write_index(book_index, book_idx_path)
+    print("✅ Saved book index:", book_idx_path)
+
+    # 10) Save book metadata
+    with open(BOOK_META, "w", encoding="utf-8") as f:
+        for md, txt in zip(book_metas, book_texts):
+            f.write(json.dumps({"metadata": md, "text": txt}, ensure_ascii=False) + "\n")
+    print("✅ Saved book metadata:", BOOK_META)
+
+    elapsed = time.time() - start
+    print(f"🎉 Ingest complete: {len(parsed)} books, {len(texts)} chunks in {elapsed:.1f}s")
+
 if __name__ == "__main__":
-    ingest_hybrid()
+    ingest()

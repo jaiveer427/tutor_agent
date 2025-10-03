@@ -1,27 +1,37 @@
 {
   "convo": [
     [
-      "What is the difference between CPU and GPU?",
-      "(streamed)"
+      "# \ud83d\udcd6 Chapter Summary RequestBook: spring-data-jpa-reference Task: Summarize all the  chapters using the following structure:1. **Key Concepts** \u2192 Main ideas explained simply.2.**Important Details** \u2192 Facts, terms, definitions, numbers, or arguments.  3. **Examples / Case Studies** \u2192 Any stories, analogies, or real-world use cases mentioned.  4. **Chapter Flow** \u2192 How the chapter progresses logically.  5. **Takeaways for Learning** \u2192 Lessons to remember for exams, interviews, or practical use.  6. **Possible Questions** \u2192 5\u20137 likely questions (with short answers if possible).  Style:  - Clear, structured, and easy to revise.  - Keep concise but cover all important points.",
+      "(see output)"
     ],
     [
-      "# \ud83d\udcd6 Chapter Summary RequestBook: [Modern%20Java%20in%20Action Chapter: [part 4everyday java /]  Task: Summarize this chapter using the following structure:1. **Key Concepts** \u2192 Main ideas explained simply.2.**Important Details** \u2192 Facts, terms, definitions, numbers, or arguments.  3. **Examples / Case Studies** \u2192 Any stories, analogies, or real-world use cases mentioned.  4. **Chapter Flow** \u2192 How the chapter progresses logically.  5. **Takeaways for Learning** \u2192 Lessons to remember for exams, interviews, or practical use.  6. **Possible Questions** \u2192 5\u20137 likely questions (with short answers if possible).  Style:  - Clear, structured, and easy to revise.  - Keep concise but cover all important points.",
-      "(streamed)"
+      "summaries pring-data-jpa-reference.pdf\n//summaries spring-data-jpa-reference.pdf",
+      "(see output)"
     ],
     [
-      "provide me an explanation to each command that is there in books git-cheat-sheet.pdf.Provide demo examples also",
-      "(streamed)"
+      "What is optimistic locking, and how is it implemented in Spring Data JPA?",
+      "(see output)"
     ],
     [
-      "/sorces",
-      "(streamed)"
+      "What is optimistic locking in Spring Data JPA?\nWhat is optimistic locking in Spring Data JPA?",
+      "(see output)"
     ],
     [
-      "provide me summary of book progit.pdf,provide all the commands that are used in this book with 2 to 3 line of explanation",
-      "(streamed)"
+      "What is the capital of France?",
+      "(see output)"
     ]
   ],
   "summary": [
+    "Q:# \ud83d\udcd6 Chapter Summary RequestBook: spring-data-jpa-reference Task: Summarize all t -> A:(see output)",
+    "Q:why java is portable ,provide full explanation -> A:(see output)",
+    "Q:what is java -> A:(see output)",
+    "Q:/local -> A:(top-doc only)",
+    "Q:# \ud83d\udcd6 Chapter Summary RequestBook: spring-data-jpa-reference Task: Summarize all t -> A:(streamed)",
+    "Q:provide me summary of book progit.pdf,provide all the commands that are used in  -> A:(streamed)",
+    "Q:/sorces -> A:(streamed)",
+    "Q:provide me an explanation to each command that is there in books git-cheat-sheet -> A:(streamed)",
+    "Q:# \ud83d\udcd6 Chapter Summary RequestBook: [Modern%20Java%20in%20Action Chapter: [part 4ev -> A:(streamed)",
+    "Q: What is the difference between CPU and GPU? \u2192 A: (streamed)",
     "Q: What is the difference between CPU and GPU? \u2192 A: (streamed)"
   ]
 }
